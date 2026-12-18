@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dr. Diminish utility dashboard + phone remote</title>
+<meta name="claude:search" content="A live dashboard that sits beside an exhibition robot and shows the law of diminishing marginal utility as cookies are fed to it. Big dot-matrix counters for cookie number, marginal utility and total utility, a robot face that changes mood, a table that fills row by row and charts of falling marginal utility and a total utility curve. It connects to the robot over USB, with a demo mode.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Doto:wght@700;900&family=Space+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0a0a0a;--panel:#141414;--line:#262626;--ink:#f2f2f2;--mute:#8a8a8a;--red:#ff2d2d;--green:#3ddc84}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 'Space Grotesk',system-ui,sans-serif;overflow-x:clip}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.dot{font-family:'Doto',monospace;font-weight:900;letter-spacing:.02em}
+</style>
+</head>
+<body>
+<style>
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:16px clamp(16px,3vw,32px);border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:clamp(22px,2.6vw,34px);line-height:1.05;font-weight:700;letter-spacing:-.01em;flex:1 1 280px}
+h1 span{color:var(--red)}
+.pill{display:inline-flex;align-items:center;gap:8px;font-size:13px;padding:6px 12px;border:1px solid var(--line);border-radius:99px;color:var(--mute)}
+.pill i{width:8px;height:8px;border-radius:50%;background:#555}
+.pill.on i{background:var(--green);box-shadow:0 0 8px var(--green)}
+.pill.demo i{background:#f5b800}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:99px;padding:3px;gap:3px}
+.seg button{min-height:38px;border:0;background:none;color:var(--mute);padding:0 14px}
+.seg button[aria-pressed=true]{background:var(--ink);color:#000}
+body.remote main.screen,body.remote .screenonly{display:none!important}
+body:not(.remote) .remote{display:none!important}
+.remote{padding:16px;display:grid;gap:14px;max-width:520px;margin:0 auto}
+.rnow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.rnow .stat{padding:12px 14px 8px}
+.rnow .stat .dot{font-size:clamp(40px,13vw,64px)}
+.rface{display:flex;align-items:center;gap:14px;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:12px 16px}
+.rface .face{width:120px;height:66px;flex:none}
+#feed{min-height:clamp(140px,26vh,220px);font-size:clamp(26px,7vw,36px);font-weight:700;border-radius:24px;background:var(--red);border-color:var(--red);color:#fff;touch-action:manipulation}
+#feed:active{transform:scale(.98)}
+.rrow{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.rrow button{min-height:64px;font-size:18px;border-radius:18px}
+.rhint{font-size:13px;color:var(--mute);margin:0;text-align:center}
+button{font:inherit;font-weight:500;font-size:15px;min-height:44px;padding:0 18px;border-radius:99px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+button.primary{background:var(--red);border-color:var(--red);color:#fff}
+button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+</style>
+<header>
+  <h1>Dr. Diminish <span>·</span> Utility Dashboard</h1>
+  <span class="pill" id="link"><i></i><b id="linkText">Phone link: connecting…</b></span>
+  <span class="pill screenonly" id="status"><i></i><b id="statusText">Robot not connected</b></span>
+  <button class="screenonly" id="connect">Connect robot (USB)</button>
+  <div class="seg" role="group" aria-label="View">
+    <button id="mScreen" aria-pressed="true">Big screen</button><button id="mRemote" aria-pressed="false">Phone remote</button>
+  </div>
+</header>
+
+<style>
+main{padding:clamp(16px,2.5vw,28px) clamp(16px,3vw,32px);display:grid;gap:clamp(14px,2vw,22px);max-width:1500px;margin:0 auto}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(10px,1.6vw,18px)}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:16px 20px 12px}
+.stat label{font-size:13px;color:var(--mute);display:block}
+.stat .dot{font-size:clamp(48px,8vw,104px);line-height:1;display:block;margin-top:6px;transition:color .3s}
+.stat .dot.neg{color:var(--red)}
+.stat.hero{border-color:#3a3a3a}
+.bump{animation:bump .5s ease-out}
+@keyframes bump{0%{transform:scale(1.12)}100%{transform:scale(1)}}
+@media(max-width:640px){.stats{grid-template-columns:1fr}}
+</style>
+<section class="remote" aria-label="Phone remote">
+  <div class="rnow">
+    <div class="stat"><label>Cookie</label><span class="dot" id="rCookie">0</span></div>
+    <div class="stat"><label>MU</label><span class="dot" id="rMU">—</span></div>
+    <div class="stat"><label>TU</label><span class="dot" id="rTU">0</span></div>
+  </div>
+  <div class="rface"><div class="face" id="rface" aria-hidden="true"></div><div class="moodword">Robot mood <b id="rMood">Hungry</b></div></div>
+  <button id="feed">🍪 Feed a cookie</button>
+  <div class="rrow"><button id="undo">↶ Undo</button><button id="reset">Reset</button></div>
+  <p class="rhint" id="rhint">Open this same web address on the laptop and choose “Big screen”. Taps here update it instantly.</p>
+</section>
+
+<main class="screen">
+  <section class="stats" aria-live="polite">
+    <div class="stat"><label>Cookie number</label><span class="dot" id="nCookie">0</span></div>
+    <div class="stat hero"><label>Marginal utility (this cookie)</label><span class="dot" id="nMU">—</span></div>
+    <div class="stat"><label>Total utility (so far)</label><span class="dot" id="nTU">0</span></div>
+  </section>
+
+<style>
+.mood{display:grid;grid-template-columns:auto minmax(0,1fr);gap:clamp(14px,2vw,26px);align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:16px 22px}
+.face{width:150px;height:84px;background:#000;border-radius:14px;border:1px solid #2a2a2a;display:block}
+.face svg{width:100%;height:100%;display:block}
+.moodword{font-size:13px;color:var(--mute)}
+.moodword b{color:var(--ink);font-size:20px;display:block;line-height:1.2}
+#explain{font-size:clamp(17px,1.7vw,22px);line-height:1.35;margin:6px 0 0;max-width:70ch}
+#explain em{font-style:normal;color:var(--red)}
+@media(max-width:640px){.mood{grid-template-columns:1fr}}
+</style>
+  <section class="mood">
+    <div class="face" id="face" aria-hidden="true"></div>
+    <div>
+      <div class="moodword">Robot mood <b id="moodWord">Waiting for a cookie</b></div>
+      <p id="explain">Feed Dr. Diminish a cookie to begin. Each extra cookie gives him <em>less</em> extra satisfaction than the one before.</p>
+    </div>
+  </section>
+
+<style>
+.lower{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:clamp(14px,2vw,22px)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:16px 20px}
+.card h2{font-size:15px;font-weight:500;color:var(--mute);margin:0 0 10px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th{font-size:12px;color:var(--mute);font-weight:500;text-align:right;padding:6px 8px;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left}
+td{text-align:right;padding:7px 8px;border-bottom:1px solid #1d1d1d;font-size:17px;color:#444;transition:color .3s,background .3s}
+tr.done td{color:var(--ink)}
+tr.now td{background:#1f1f1f}
+td.neg{color:var(--red)!important}
+tr.peak td:last-child{color:var(--green)}
+#chart{width:100%;height:300px;display:block}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:13px;color:var(--mute);margin-top:6px}
+.legend i{display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:6px;vertical-align:middle}
+@media(max-width:860px){.lower{grid-template-columns:1fr}}
+.foot{font-size:13px;color:var(--mute);margin:0}
+</style>
+  <section class="lower">
+    <div class="card">
+      <h2>Utility schedule</h2>
+      <table>
+        <thead><tr><th>Cookie</th><th>Marginal utility</th><th>Total utility</th></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+    <div class="card">
+      <h2>Live graph</h2>
+      <svg id="chart" role="img" aria-label="Marginal utility bars and total utility line by cookie"></svg>
+      <div class="legend"><span><i style="background:#f2f2f2"></i>Marginal utility (bars)</span><span><i style="background:var(--red);height:3px"></i>Total utility (line)</span><span><i style="background:var(--green)"></i>Peak satisfaction</span></div>
+    </div>
+  </section>
+  <p class="foot">Values follow the robot's own utility schedule: 10, 5, 0, −4, −6, then −8 for every further cookie. Total utility is highest (15) when marginal utility reaches 0. Control it from the phone remote, or on this laptop: Space = feed, Backspace = undo, R = reset.</p>
+</main>
+
+<script>
+{
+const MU_TABLE=[10,5,0,-4,-6], MU_AFTER=-8, ROWS=6;
+const $=id=>document.getElementById(id);
+let rows=[]; // {n,mu,tu}
+let idleTimer=null, port=null, reader=null;
+
+const muFor=n=>n<=MU_TABLE.length?MU_TABLE[n-1]:MU_AFTER;
+// Same faces as the robot's screen: they follow TOTAL utility, peaking at star eyes
+const moodFor=n=>n===1?'okay':n===2?'happy':n===3?'excited':n===4?'bored':'sick';
+const MOODWORD={idle:'Hungry — waiting for a cookie',okay:'Happy',happy:'Very happy',excited:'Fully satisfied — peak!',bored:'Had too many',sick:'Sick of cookies'};
+function explain(n,mu,tu){
+  if(n===0) return 'Feed Dr. Diminish a cookie to begin. Each extra cookie gives him <em>less</em> extra satisfaction than the one before.';
+  if(mu>0&&n===1) return `Cookie 1: the first cookie gives the most satisfaction — marginal utility ${mu}.`;
+  if(mu>0) return `Cookie ${n}: total utility rises to ${tu}, but this cookie adds only ${mu} — <em>less</em> than the one before.`;
+  if(mu===0) return `Cookie ${n}: marginal utility is <em>zero</em>, so total utility is at its <b>maximum (${tu})</b>. He is fully satisfied.`;
+  return `Cookie ${n}: <em>negative</em> marginal utility (${mu}). More cookies make him worse off — total utility falls to ${tu}.`;
+}
+
+// Emoji faces drawn like the 128x64 OLED
+function faceSVG(m){
+  const c='#6cc9ff', cx=64, cy=32; let g=`<circle cx="${cx}" cy="${cy}" r="29.5" fill="none" stroke="${c}" stroke-width="2"/>`;
+  const dots=`<circle cx="${cx-11}" cy="${cy-8}" r="4" fill="${c}"/><circle cx="${cx+11}" cy="${cy-8}" r="4" fill="${c}"/>`;
+  const smile=`<path d="M${cx-13.5} ${cy+2} A13.5 13.5 0 0 0 ${cx+13.5} ${cy+2}" fill="none" stroke="${c}" stroke-width="2"/>`;
+  const grin=`<path d="M${cx-15} ${cy+3} H${cx+15} A15 15 0 0 1 ${cx-15} ${cy+3}Z" fill="${c}"/>`;
+  const star=(x,y,r)=>{let p=[];for(let i=0;i<10;i++){const a=-Math.PI/2+i*Math.PI/5,rr=i%2?r*.45:r;p.push((x+rr*Math.cos(a)).toFixed(1)+','+(y+rr*Math.sin(a)).toFixed(1))}return `<polygon points="${p.join(' ')}" fill="${c}"/>`};
+  const arcUp=(x,y)=>`<path d="M${x-5.5} ${y} A5.5 5.5 0 0 1 ${x+5.5} ${y}" fill="none" stroke="${c}" stroke-width="2"/>`;
+  const arcDn=(x,y)=>`<path d="M${x-5.5} ${y} A5.5 5.5 0 0 0 ${x+5.5} ${y}" fill="none" stroke="${c}" stroke-width="2"/>`;
+  const X=(x,y)=>`<path d="M${x-5} ${y-5}L${x+5} ${y+5}M${x+5} ${y-5}L${x-5} ${y+5}" stroke="${c}" stroke-width="2.2"/>`;
+  switch(m){
+    case 'idle': g+=dots+smile+`<path d="M${cx-1} ${cy+14} H${cx+13} A7 7 0 0 1 ${cx-1} ${cy+14}Z" fill="${c}"/>`; break;
+    case 'okay': g+=dots+smile; break;
+    case 'happy': g+=arcUp(cx-11,cy-5)+arcUp(cx+11,cy-5)+grin; break;
+    case 'excited': g+=star(cx-11,cy-7,8)+star(cx+11,cy-7,8)+grin; break;
+    case 'bored': g+=`<rect x="${cx-17}" y="${cy-10}" width="12" height="2" fill="${c}"/><rect x="${cx+5}" y="${cy-10}" width="12" height="2" fill="${c}"/><circle cx="${cx-8}" cy="${cy-6}" r="3" fill="${c}"/><circle cx="${cx+14}" cy="${cy-6}" r="3" fill="${c}"/><rect x="${cx-10}" y="${cy+13}" width="21" height="3" fill="${c}"/>`; break;
+    case 'sick': g+=X(cx-11,cy-8)+X(cx+11,cy-8)+`<polyline points="${[0,1,2,3,4,5,6,7,8].map(i=>(cx-14+i*3.5)+','+(cy+(i%2?11:15))).join(' ')}" fill="none" stroke="${c}" stroke-width="2"/>`; break;
+    case 'gulp': g+=`<rect x="${cx-17}" y="${cy-9}" width="12" height="3" fill="${c}"/><rect x="${cx+5}" y="${cy-9}" width="12" height="3" fill="${c}"/><rect x="${cx-6}" y="${cy+13}" width="13" height="3" fill="${c}"/>`; break;
+  }
+  return `<svg viewBox="0 0 128 64">${g}</svg>`;
+}
+
+function setStatus(kind,text){$('status').className='pill '+kind;$('statusText').textContent=text}
+
+function bump(el){el.classList.remove('bump');void el.offsetWidth;el.classList.add('bump')}
+
+function renderTable(){
+  const last=rows.length, peakTU=rows.length?Math.max(...rows.map(r=>r.tu)):null;
+  const count=Math.max(ROWS,last);
+  let html='';
+  for(let i=1;i<=count;i++){
+    const r=rows[i-1], cls=[r?'done':'',i===last?'now':'',r&&r.tu===peakTU&&r.mu>=0&&i===rows.map(x=>x.tu).lastIndexOf(peakTU)+1?'peak':''].join(' ');
+    const mu=r?r.mu:muFor(i);
+    html+=`<tr class="${cls}"><td>${i}</td><td class="${r&&r.mu<0?'neg':''}">${r?r.mu:'·'}</td><td>${r?r.tu:'·'}</td></tr>`;
+  }
+  $('tbody').innerHTML=html;
+}
+
+function draw(){
+  const svg=$('chart'), W=svg.clientWidth||600, H=svg.clientHeight||300;
+  const pad={l:36,r:12,t:14,b:28};
+  const N=Math.max(ROWS,rows.length);
+  const maxTU=Math.max(20,...rows.map(r=>r.tu)), minV=Math.min(-6,...rows.map(r=>Math.min(r.mu,r.tu)));
+  const y=v=>pad.t+(maxTU-v)/(maxTU-minV)*(H-pad.t-pad.b);
+  const step=(W-pad.l-pad.r)/N, x=i=>pad.l+step*(i-0.5);
+  let g='';
+  for(let v=Math.ceil(minV/5)*5; v<=maxTU; v+=5){
+    g+=`<line x1="${pad.l}" x2="${W-pad.r}" y1="${y(v)}" y2="${y(v)}" stroke="${v===0?'#666':'#222'}" stroke-width="${v===0?1.2:1}"/>`;
+    g+=`<text x="${pad.l-8}" y="${y(v)+4}" fill="#777" font-size="11" text-anchor="end">${v}</text>`;
+  }
+  for(let i=1;i<=N;i++) g+=`<text x="${x(i)}" y="${H-8}" fill="#777" font-size="11" text-anchor="middle">${i}</text>`;
+  rows.forEach((r,k)=>{
+    const i=k+1, bw=Math.min(34,step*.5), y0=y(0), y1=y(r.mu);
+    g+=`<rect x="${x(i)-bw/2}" y="${Math.min(y0,y1)}" width="${bw}" height="${Math.max(2,Math.abs(y1-y0))}" rx="3" fill="${r.mu<0?'#ff2d2d':'#f2f2f2'}" opacity="${i===rows.length?1:.75}"/>`;
+  });
+  if(rows.length){
+    const pts=rows.map((r,k)=>`${x(k+1)},${y(r.tu)}`).join(' ');
+    g+=`<polyline points="${pts}" fill="none" stroke="#ff2d2d" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>`;
+    const peak=Math.max(...rows.map(r=>r.tu)); const pi=rows.map(r=>r.tu).lastIndexOf(peak)+1;
+    rows.forEach((r,k)=>{g+=`<circle cx="${x(k+1)}" cy="${y(r.tu)}" r="${k+1===pi?6:4}" fill="${k+1===pi?'#3ddc84':'#ff2d2d'}"/>`});
+    if(rows.length>=3) g+=`<text x="${x(pi)}" y="${y(peak)-12}" fill="#3ddc84" font-size="12" text-anchor="middle">peak</text>`;
+  }
+  svg.innerHTML=g;
+}
+
+function setFace(m){const h=faceSVG(m||'idle');$('face').innerHTML=h;$('rface').innerHTML=h}
+
+function apply(n,mu,tu){
+  rows=rows.slice(0,n-1); rows.push({n,mu,tu});
+  $('nCookie').textContent=n; $('nMU').textContent=mu; $('nTU').textContent=tu;
+  $('nMU').classList.toggle('neg',mu<0); $('nTU').classList.toggle('neg',tu<0);
+  ['nCookie','nMU','nTU'].forEach(id=>bump($(id)));
+  const m=moodFor(n);
+  setFace('gulp'); setTimeout(()=>setFace(m),220);
+  $('moodWord').textContent=MOODWORD[m]; $('rMood').textContent=MOODWORD[m];
+  $('rCookie').textContent=n; $('rMU').textContent=mu; $('rTU').textContent=tu;
+  $('rMU').classList.toggle('neg',mu<0); $('rTU').classList.toggle('neg',tu<0);
+  $('explain').innerHTML=explain(n,mu,tu);
+  renderTable(); draw();
+}
+
+function resetAll(){
+  rows=[]; $('nCookie').textContent='0'; $('nMU').textContent='—'; $('nTU').textContent='0';
+  $('nMU').classList.remove('neg'); $('nTU').classList.remove('neg');
+  setFace('idle'); $('moodWord').textContent=MOODWORD.idle; $('rMood').textContent=MOODWORD.idle;
+  $('rCookie').textContent='0'; $('rMU').textContent='—'; $('rTU').textContent='0'; $('rMU').classList.remove('neg'); $('rTU').classList.remove('neg');
+  $('explain').innerHTML=explain(0);
+  renderTable(); draw();
+}
+
+// ---- shared count: the only state; everything else follows the schedule ----
+let cur={n:0,t:0};               // t = when it was set (newest wins)
+function rowsFor(n){const r=[];let tu=0;for(let i=1;i<=n;i++){const mu=muFor(i);tu+=mu;r.push({n:i,mu,tu})}return r}
+function render(n,animate){
+  if(n<=0){resetAll();return}
+  const r=rowsFor(n), last=r[r.length-1];
+  if(animate){rows=r.slice(0,n-1); apply(last.n,last.mu,last.tu)}
+  else{rows=r.slice(0,n-1); apply(last.n,last.mu,last.tu)}
+}
+function setCount(n,t,fromPeer){
+  n=Math.max(0,Math.min(30,Math.floor(+n)||0));
+  if(!Number.isFinite(t)||t<=cur.t) return;
+  const prev=cur.n; cur={n,t};
+  try{localStorage.setItem('drd-count',JSON.stringify(cur))}catch(e){}
+  render(n,n===prev+1);
+  toRobot(n);
+
+}
+function act(n){
+  const t=Math.max(Date.now(),cur.t+1);
+  setCount(n,t,false);
+  publish();
+}
+$('feed').addEventListener('click',()=>act(cur.n+1));
+$('undo').addEventListener('click',()=>act(Math.max(0,cur.n-1)));
+$('reset').addEventListener('click',()=>act(0));
+addEventListener('keydown',e=>{ // laptop shortcuts: space = feed, Backspace = undo, R = reset
+  if(e.target.closest&&e.target.closest('button')&&e.key===' ') return;
+  if(e.key===' '){e.preventDefault();act(cur.n+1)} else if(e.key==='Backspace') act(Math.max(0,cur.n-1)); else if(e.key==='r'||e.key==='R') act(0);
+});
+
+// ---- view switch ----
+function setMode(m){
+  document.body.classList.toggle('remote',m==='remote');
+  $('mScreen').setAttribute('aria-pressed',m!=='remote'); $('mRemote').setAttribute('aria-pressed',m==='remote');
+  try{localStorage.setItem('drd-mode',m)}catch(e){}
+  if(m!=='remote') requestAnimationFrame(draw);
+}
+$('mScreen').addEventListener('click',()=>setMode('screen'));
+$('mRemote').addEventListener('click',()=>setMode('remote'));
+
+// ---- phone <-> laptop link (MQTT over a free public broker) ----
+const CHANNEL='drdiminish/78f64bb134ff/count';
+function setLink(kind,text){$('link').className='pill '+kind;$('linkText').textContent=text}
+let client=null;
+const room=null;
+function publish(){ if(client&&client.connected) client.publish(CHANNEL,JSON.stringify(cur),{retain:true,qos:1}) }
+function startLink(){
+  if(!window.mqtt){setLink('','Phone link offline — this device only');return}
+  client=mqtt.connect('wss://broker.hivemq.com:8884/mqtt',{clientId:'drd_'+Math.random().toString(16).slice(2,10),reconnectPeriod:2000,connectTimeout:8000,clean:true});
+  client.on('connect',()=>{setLink('on','Phone link: live'); client.subscribe(CHANNEL,{qos:1})});
+  client.on('reconnect',()=>setLink('','Phone link: reconnecting…'));
+  client.on('offline',()=>setLink('','Phone link: offline'));
+  client.on('error',()=>setLink('','Phone link: error, retrying…'));
+  client.on('message',(t,buf)=>{try{const d=JSON.parse(buf.toString()); if(d&&Number.isFinite(+d.t)) setCount(d.n,+d.t,true)}catch(e){}});
+}
+// ---- robot over USB (Web Serial: Chrome / Edge) — optional ----
+let writer=null;
+function toRobot(n){ if(writer) writer.write(new TextEncoder().encode(`N,${n}\n`)).catch(()=>{}) }
+$('connect').addEventListener('click',async()=>{
+  if(!('serial' in navigator)){setStatus('','USB needs Chrome or Edge on a laptop');return}
+  try{
+    port=await navigator.serial.requestPort();
+    await port.open({baudRate:9600});
+    writer=port.writable.getWriter();
+    setStatus('on','Robot connected'); $('connect').textContent='Robot connected';
+    setTimeout(()=>toRobot(cur.n),2500);       // robot restarts on connect, then catches up
+  }catch(e){setStatus('', 'Robot not connected — '+(e&&e.name==='SecurityError'?'USB blocked on this page':'try again')); port=null; writer=null}
+});
+
+const ro=new ResizeObserver(draw); ro.observe($('chart'));
+resetAll();
+try{const sv=JSON.parse(localStorage.getItem('drd-count')||'null'); if(sv&&Number.isFinite(sv.n)) setCount(sv.n,+sv.t||1,true)}catch(e){}
+let m0=null; try{m0=localStorage.getItem('drd-mode')}catch(e){}
+setMode(m0||(matchMedia('(max-width:700px)').matches?'remote':'screen'));
+startLink();
+}
+</script>
+</body>
+</html>
